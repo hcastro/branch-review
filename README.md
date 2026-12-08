@@ -84,6 +84,16 @@ To read a changed markdown file the way GitHub shows it without leaving the term
 
 To write the page to a directory as one self-contained `index.html`, pass `--export-html`. A later run replaces only the files that `branch-review` wrote before, and refuses to write over any other file. For more information, see [Preview and Review in browser](docs/preview-and-browser.md).
 
+### Let the coding conversation open the review
+
+On macOS with cmux, the agent can open and update the review without taking keyboard focus:
+
+```sh
+branch-review --follow /path/to/worktree
+```
+
+The launcher uses `CODEX_THREAD_ID` to keep a separate review for each conversation. Other agents can pass a stable conversation ID with `--session ID`. From a cmux terminal it opens a pane in that workspace. From outside cmux it opens a dedicated workspace, or it opens a pane in the workspace UUID supplied with `--workspace ID`. Call it again with the new worktree when the agent moves. The same terminal pane starts watching that worktree, using `HEAD` and its working tree against the detected base or `--base REF`. The launcher exits as soon as cmux accepts the request.
+
 ## Copy context back to the agent
 
 When an edit needs another pass, press `b` on a diff block. **Copy block** puts the block on your clipboard with its file and line range, ready to paste into Claude Code, Codex, Cursor, or a Slack thread:

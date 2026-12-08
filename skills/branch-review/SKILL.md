@@ -1,15 +1,27 @@
 ---
 name: branch-review
-description: Builds a ready-to-run `branch-review` command for the right repo or git worktree and copies it to the clipboard, so the user can open a local PR-style review of a diff in their own terminal or in the browser. Also writes the review as an HTML page without the UI. Use when the user wants to look over code that was just written ("let me review this", "/branch-review", "I want to look at these changes", "open the review UI", "review it in the browser", "give me the command to review the code in the browser", "open the diff in the browser", "give me the branch-review command", "let me check the diff before you continue"), after finishing a task, feature or fix the user should inspect before a commit or push, for a specific comparison such as "review my-feature against main" or "just show me the uncommitted changes", or for the review page as a file ("export the review as HTML"). Not for a teammate's pull request.
+description: Opens and keeps a local PR-style branch review pane in sync with the coding conversation in cmux, including when implementation moves to another Git worktree. Use before editing code in a local Git checkout and when changing the active worktree. Also use when the user wants to inspect their changes, get a review command, open a comparison in the browser, or export a review as HTML. Excludes review of a teammate's pull request.
 ---
 
 # branch-review
 
-`branch-review` is a full-screen terminal UI for reviewing a diff before it reaches GitHub. From the UI, the user can also open the review as one page in the browser, and `--browser` opens that page directly, with no UI. This skill hands the user one command to run in their own terminal.
+`branch-review` is a full-screen terminal UI for reviewing a diff before it reaches GitHub. In local cmux, `--follow` opens a review pane for the conversation and points it at the current worktree. The skill also provides commands for manual comparisons, browser snapshots, and HTML exports.
 
-**Never run the `branch-review` UI from a tool call.** It takes over the screen, reads keys and the mouse, and exits only when the user presses `q`, `Esc` or Ctrl-C, so a tool call hangs. The deliverable is the command text. To look at a diff yourself, use `git diff`. The one run you make yourself is `--export-html`, which writes a page and exits. See [A page without the UI](#a-page-without-the-ui).
+## Follow the coding conversation in cmux
 
-## Workflow
+Run this short-lived launcher after choosing the worktree for implementation and before making edits.
+
+```sh
+branch-review --follow '/absolute/path/to/worktree'
+```
+
+Pass the active worktree's root. Codex supplies the conversation ID in `CODEX_THREAD_ID`. In another harness, use `--session ID` when that harness supplies a stable ID for the conversation. Use `--base REF` when the user specified the comparison base. If you are outside cmux and the user named a cmux workspace UUID, pass it with `--workspace ID`. Otherwise cmux opens a dedicated review workspace.
+
+Run the launcher again if implementation moves to a different worktree or the comparison base changes. A branch checkout in the same worktree and ordinary edits, staging, and commits are picked up by watch mode. Leave the pane open for the user to review between turns. When the launcher succeeds there is no command for the user to copy or run.
+
+If the launcher cannot connect or no conversation ID is available, continue the task and use the manual workflow when the user needs a review. Run the full-screen UI only in a user-facing terminal. Tool calls can use `--follow` or `--export-html`, which return control. Use `git diff` to inspect the code yourself.
+
+## Manual review commands
 
 Copy this checklist and work through it:
 
