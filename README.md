@@ -64,6 +64,18 @@ Leave `branch-review` open next to a coding agent. The review refreshes as files
 
 Each change is highlighted as it arrives, and the review keeps your place through every refresh. Commits, checkouts, fetches, and pushes refresh it as well. For more information, see [How branch-review works](docs/how-it-works.md#watch-mode).
 
+### Let the coding conversation open the review
+
+On macOS with cmux, the agent can open and update the review without taking keyboard focus:
+
+```sh
+branch-review --follow /path/to/worktree
+```
+
+The launcher uses `CODEX_THREAD_ID` to keep a separate review for each conversation. Other agents can pass a stable conversation ID with `--session ID`. From a cmux terminal it opens a pane in that workspace. A launcher outside cmux needs access to the local cmux socket. It opens a dedicated **Branch Review** workspace by default, or a pane in the workspace UUID supplied with `--workspace ID`.
+
+Run the launcher again when the worktree or comparison base changes. The same terminal pane starts watching that worktree, using `HEAD` and its working tree against the detected base or `--base REF`.
+
 ## Review it in the browser
 
 To review the whole branch in a browser, press `r`. **Review in browser** opens one page laid out like a pull request on GitHub, at the file in view. To open that page at its top, press `R`.
@@ -83,16 +95,6 @@ branch-review --browser
 To read a changed markdown file the way GitHub shows it without leaving the terminal, press `v`. **Preview** needs Ghostty, cmux, or Kitty, and a headless Chromium on disk. To list every key, press `?`.
 
 To write the page to a directory as one self-contained `index.html`, pass `--export-html`. A later run replaces only the files that `branch-review` wrote before, and refuses to write over any other file. For more information, see [Preview and Review in browser](docs/preview-and-browser.md).
-
-### Let the coding conversation open the review
-
-On macOS with cmux, the agent can open and update the review without taking keyboard focus:
-
-```sh
-branch-review --follow /path/to/worktree
-```
-
-The launcher uses `CODEX_THREAD_ID` to keep a separate review for each conversation. Other agents can pass a stable conversation ID with `--session ID`. From a cmux terminal it opens a pane in that workspace. From outside cmux it opens a dedicated workspace, or it opens a pane in the workspace UUID supplied with `--workspace ID`. Call it again with the new worktree when the agent moves. The same terminal pane starts watching that worktree, using `HEAD` and its working tree against the detected base or `--base REF`. The launcher exits as soon as cmux accepts the request.
 
 ## Copy context back to the agent
 

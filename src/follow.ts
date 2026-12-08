@@ -11,8 +11,15 @@ const TITLE = 'Branch Review';
 
 type FollowRequest = {directory: string; session: string; workspace?: string; base?: string};
 type Location = {workspace_id: string; surface_id: string};
-type Surface = {id: string; type: string; initial_command?: string | null};
+type LocationReply = {workspace_id?: unknown; surface_id?: unknown} | null;
+type Surface = {id: string; type: string; initial_command?: string | null; render_health?: string | null};
+type FollowLaunch = {command: string; ownerMarker: string; targetMarker: string};
 type Cmux = <T>(method: string, params: Record<string, unknown>) => T;
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 36
+    && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value);
+}
 
 export function parseFollowArgs(argv: string[], env: NodeJS.ProcessEnv): FollowRequest {
   let directory: string | undefined;
@@ -32,20 +39,24 @@ export function parseFollowArgs(argv: string[], env: NodeJS.ProcessEnv): FollowR
 
   const session = options['--session'] ?? env.CODEX_THREAD_ID;
   if (!session) throw new Error('--follow needs --session ID or CODEX_THREAD_ID');
-  return {directory: directory ?? '.', session, workspace: options['--workspace'] ?? env.CMUX_WORKSPACE_ID, base: options['--base']};
+  const workspace = options['--workspace'] ?? env.CMUX_WORKSPACE_ID;
+  if (workspace !== undefined && !isUuid(workspace)) {
+    throw new Error(`${options['--workspace'] !== undefined ? '--workspace' : 'CMUX_WORKSPACE_ID'} needs a cmux workspace UUID`);
+  }
+  return {directory: directory ?? '.', session, workspace, base: options['--base']};
 }
 
 function quote(word: string) {
   return "'" + word.replaceAll("'", "'\\''") + "'";
 }
 
-export function followCommand(key: string, cwd: string, base: string | undefined, cli: string[], toolPath: string) {
-  const application = [...cli, 'HEAD', ...(base === undefined ? [] : [base]), '--watch'].map(quote).join(' ');
-  return `${ownershipMarker(key)} ${quote(`PATH=${toolPath}`)} /bin/sh -c ${quote(`cd ${quote(cwd)} && exec ${application}`)}`;
-}
-
-function ownershipMarker(key: string) {
-  return `/usr/bin/env BRANCH_REVIEW_FOLLOW_ID=${key}`;
+export function buildFollowLaunch(key: string, cwd: string, base: string, cli: string[], toolPath: string): FollowLaunch {
+  const digest = createHash('sha256').update(JSON.stringify([cwd, base])).digest('hex');
+  const ownerMarker = `/usr/bin/env BRANCH_REVIEW_FOLLOW_ID=${key} `;
+  const targetMarker = `${ownerMarker}BRANCH_REVIEW_FOLLOW_TARGET=v1-${digest} `;
+  const application = [...cli, 'HEAD', base, '--watch'].map(quote).join(' ');
+  const command = `${targetMarker}${quote(`PATH=${toolPath}`)} /bin/sh -c ${quote(`cd ${quote(cwd)} && exec ${application}`)}`;
+  return {command, ownerMarker, targetMarker};
 }
 
 function cmuxClient(executable: string, env: NodeJS.ProcessEnv): Cmux {
@@ -73,10 +84,25 @@ function cmuxClient(executable: string, env: NodeJS.ProcessEnv): Cmux {
 
 class WorkspaceClosed extends Error {}
 
+function isLocation(location: LocationReply | undefined): location is Location {
+  return isUuid(location?.workspace_id) && isUuid(location?.surface_id);
+}
+
+function checkLocation(method: string, location: LocationReply, workspace?: string, surface?: string): Location {
+  if (!isLocation(location)) throw new Error(`cmux ${method} returned an invalid workspace or surface UUID`);
+  if (workspace !== undefined && location.workspace_id.toLowerCase() !== workspace.toLowerCase()) {
+    throw new Error(`cmux ${method} returned an unexpected workspace UUID`);
+  }
+  if (surface !== undefined && location.surface_id.toLowerCase() !== surface.toLowerCase()) {
+    throw new Error(`cmux ${method} returned an unexpected surface UUID`);
+  }
+  return location;
+}
+
 function readLocation(file: string): Location | null {
   try {
-    const data: Location = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return typeof data?.workspace_id === 'string' && typeof data?.surface_id === 'string' ? data : null;
+    const data: LocationReply = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return isLocation(data) ? data : null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -93,32 +119,58 @@ function writeLocation(file: string, {workspace_id, surface_id}: Location) {
   }
 }
 
-function getSurface(cmux: Cmux, location: Location) {
+function getSurface(cmux: Cmux, surfaceId: string) {
   try {
-    const {surfaces} = cmux<{surfaces: Surface[]}>('surface.list', {workspace_id: location.workspace_id});
-    return surfaces.find((surface) => surface.id === location.surface_id);
+    const {workspace_id, surfaces} = cmux<{workspace_id: string; surfaces: Surface[]}>('surface.list', {surface_id: surfaceId});
+    const surface = surfaces.find(({id}) => id.toLowerCase() === surfaceId.toLowerCase());
+    if (surface) return {surface, location: checkLocation('surface.list', {workspace_id, surface_id: surface.id})};
   } catch (error) {
     if (error instanceof WorkspaceClosed) return undefined;
     throw error;
   }
 }
 
+function focusedSurface(cmux: Cmux) {
+  const {focused} = cmux<{focused?: LocationReply}>('system.identify', {});
+  return isLocation(focused) ? focused : undefined;
+}
+
+function respawnReview(cmux: Cmux, location: Location, command: string) {
+  const workspaceId = location.workspace_id.toLowerCase();
+  const surfaceId = location.surface_id.toLowerCase();
+  const focused = focusedSurface(cmux);
+  const reply = cmux<LocationReply>('surface.respawn', {...location, command, focus: false});
+  checkLocation('surface.respawn', reply, workspaceId, surfaceId);
+
+  // cmux can focus the replacement when its tab was selected in an unfocused split.
+  if (focused?.workspace_id.toLowerCase() === workspaceId && focused.surface_id.toLowerCase() !== surfaceId) {
+    const after = focusedSurface(cmux);
+    if (after?.workspace_id.toLowerCase() === workspaceId && after.surface_id.toLowerCase() === surfaceId) {
+      cmux('surface.focus', {workspace_id: focused.workspace_id, surface_id: focused.surface_id});
+    }
+  }
+}
+
 /** Controls only a terminal whose startup command marks it as this conversation's review. */
-export function syncReviewPane({cmux, key, command, stateFile, workspace}: {
-  cmux: Cmux; key: string; command: string; stateFile: string; workspace?: string;
+export function syncReviewPane({cmux, launch, stateFile, workspace}: {
+  cmux: Cmux; launch: FollowLaunch; stateFile: string; workspace?: string;
 }) {
   const previous = readLocation(stateFile);
-  const surface = previous && getSurface(cmux, previous);
-  if (previous && surface?.type === 'terminal' && surface.initial_command?.startsWith(`${ownershipMarker(key)} `)) {
-    if (surface.initial_command === command) return 'already watching';
-    cmux('surface.respawn', {...previous, command});
-    return 'switched';
+  const saved = previous && getSurface(cmux, previous.surface_id);
+  const initialCommand = saved?.surface.initial_command;
+  if (previous && saved?.surface.type === 'terminal' && initialCommand?.startsWith(launch.ownerMarker)) {
+    const {location, surface} = saved;
+    if (previous.workspace_id.toLowerCase() !== location.workspace_id.toLowerCase()) writeLocation(stateFile, location);
+    const sameTarget = initialCommand.startsWith(launch.targetMarker);
+    if (sameTarget && surface.render_health !== 'shell_exited') return 'already watching';
+    respawnReview(cmux, location, launch.command);
+    return sameTarget ? 'restarted' : 'switched';
   }
 
-  const location = workspace
-    ? cmux<Location>('pane.create', {workspace_id: workspace, type: 'terminal', direction: 'right', focus: false, initial_command: command})
-    : cmux<Location>('workspace.create', {name: TITLE, focus: false, initial_command: command});
-  writeLocation(stateFile, location);
+  const method = workspace === undefined ? 'workspace.create' : 'pane.create';
+  const target = workspace === undefined ? {title: TITLE} : {workspace_id: workspace, type: 'terminal', direction: 'right'};
+  const reply = cmux<LocationReply>(method, {...target, focus: false, initial_command: launch.command});
+  writeLocation(stateFile, checkLocation(method, reply, workspace));
   return 'opened';
 }
 
@@ -152,18 +204,18 @@ export function runFollow(argv: string[], {locked}: {locked: boolean}): number {
       return child.status ?? 1;
     }
 
-    const cwd = getRepoRoot(path.resolve(request.directory));
+    const cwd = fs.realpathSync(getRepoRoot(path.resolve(request.directory)));
     const executable = findTool('cmux', env, cwd);
     if (!executable) throw new Error('--follow needs cmux on PATH');
     if (!findTool('delta', env, cwd)) throw new Error('--follow needs git-delta on PATH');
-    resolveRefs(cwd, 'HEAD', request.base ?? inferBaseRef(cwd));
+    const {base} = resolveRefs(cwd, 'HEAD', request.base ?? inferBaseRef(cwd));
 
     // Only fixed shell syntax and quoted arguments go to cmux. Ref names
     // and paths from a checkout may contain invisible terminal controls.
     const toolPath = searchDirs(env.PATH, cwd).join(path.delimiter);
-    const command = followCommand(key, cwd, request.base, cli, toolPath);
-    if (escapeHiddenCharacters(command) !== command) throw new Error('the launch command contains hidden characters');
-    const action = syncReviewPane({cmux: cmuxClient(executable, env), key, command, stateFile, workspace: request.workspace});
+    const launch = buildFollowLaunch(key, cwd, base, cli, toolPath);
+    if (escapeHiddenCharacters(launch.command) !== launch.command) throw new Error('the launch command contains hidden characters');
+    const action = syncReviewPane({cmux: cmuxClient(executable, env), launch, stateFile, workspace: request.workspace});
     process.stdout.write(`Branch Review ${action} · ${cwd}\n`);
     return 0;
   } catch (error) {

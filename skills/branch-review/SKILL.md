@@ -15,7 +15,7 @@ Run this short-lived launcher after choosing the worktree for implementation and
 branch-review --follow '/absolute/path/to/worktree'
 ```
 
-Pass the active worktree's root. Codex supplies the conversation ID in `CODEX_THREAD_ID`. In another harness, use `--session ID` when that harness supplies a stable ID for the conversation. Use `--base REF` when the user specified the comparison base. If you are outside cmux and the user named a cmux workspace UUID, pass it with `--workspace ID`. Otherwise cmux opens a dedicated review workspace.
+Pass the active worktree's root. Codex supplies the conversation ID in `CODEX_THREAD_ID`. In another harness, use `--session ID` when that harness supplies a stable ID for the conversation. Use `--base REF` when the user specified the comparison base. Outside a cmux terminal, the launcher needs access to the local cmux socket. Pass `--workspace ID` if the user named a cmux workspace UUID. Otherwise, a launcher outside cmux opens a dedicated **Branch Review** workspace.
 
 Run the launcher again if implementation moves to a different worktree or the comparison base changes. A branch checkout in the same worktree and ordinary edits, staging, and commits are picked up by watch mode. Leave the pane open for the user to review between turns. When the launcher succeeds there is no command for the user to copy or run.
 
